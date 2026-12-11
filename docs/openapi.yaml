@@ -1,0 +1,151 @@
+openapi: 3.0.3
+info:
+  title: Fuel Route API
+  version: "1.0"
+  description: >
+    Plans a driving route between two US locations and the cheapest fuel purchases
+    along it. Station positions are city-level approximations. Money and gallons
+    are strings to keep decimal precision.
+servers:
+  - url: http://localhost:8000
+paths:
+  /api/v1/route/:
+    post:
+      summary: Plan a route and fuel purchases
+      description: One OSRM call for a new journey, none for a cached one. Anonymous, limited to 30 requests per minute.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RouteRequest"}
+            examples:
+              cities:
+                value: {start: "Dallas, TX", finish: "Chicago, IL"}
+              coordinates_and_vehicle:
+                value: {start: "39.7392,-104.9903", finish: "39.0997,-94.5786", vehicle: {max_range_miles: 400, mpg: 12}}
+      responses:
+        "200":
+          description: Plan
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RoutePlan"}
+        "400": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "415": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+        "504": {$ref: "#/components/responses/Error"}
+  /map/{plan_id}/:
+    get:
+      summary: Interactive map of a stored plan
+      description: HTML page. Plans are stored for 24 hours.
+      parameters:
+        - {name: plan_id, in: path, required: true, schema: {type: string, pattern: "^[0-9a-f]{16}$"}}
+      responses:
+        "200": {description: Leaflet map page, content: {text/html: {schema: {type: string}}}}
+        "404": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /api/schema/:
+    get:
+      summary: This document
+      responses:
+        "200": {description: OpenAPI schema, content: {application/yaml: {schema: {type: string}}}}
+components:
+  responses:
+    Error:
+      description: >
+        Error. Codes: VALIDATION_ERROR (400), PAYLOAD_TOO_LARGE (413), UNSUPPORTED_MEDIA_TYPE (415),
+        LOCATION_NOT_FOUND, UNSUPPORTED_REGION, ROUTE_NOT_FOUND, NO_ORIGIN_FUEL_PRICE,
+        NO_FEASIBLE_FUEL_PLAN (422), RATE_LIMITED (429), ROUTING_BAD_RESPONSE (502),
+        ROUTING_UNAVAILABLE, CACHE_UNAVAILABLE, STATION_DATA_UNAVAILABLE (503), ROUTING_TIMEOUT (504),
+        NOT_FOUND (404), METHOD_NOT_ALLOWED (405), PLAN_NOT_FOUND (404), INTERNAL_ERROR (500).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    RouteRequest:
+      type: object
+      additionalProperties: false
+      required: [start, finish]
+      properties:
+        start: {type: string, maxLength: 100, description: "'City, ST' or 'lat,lon' in the contiguous US. Street addresses are rejected."}
+        finish: {type: string, maxLength: 100}
+        vehicle:
+          type: object
+          additionalProperties: false
+          properties:
+            max_range_miles: {type: number, minimum: 50, maximum: 1500, default: 500}
+            mpg: {type: number, minimum: 1, maximum: 150, multipleOf: 0.01, default: 10}
+    Station:
+      type: object
+      properties:
+        opis_id: {type: integer}
+        name: {type: string}
+        address: {type: string}
+        city: {type: string}
+        state: {type: string}
+        latitude: {type: number}
+        longitude: {type: number}
+    Purchase:
+      type: object
+      properties:
+        station: {$ref: "#/components/schemas/Station"}
+        route_mile: {type: number}
+        offset_miles: {type: number, description: "Distance from the route (from the start, for the origin purchase)."}
+        price_per_gallon: {type: string, example: "2.75566666"}
+        gallons: {type: string, example: "50.000"}
+        cost: {type: string, example: "137.78"}
+    RoutePlan:
+      type: object
+      properties:
+        plan_id: {type: string}
+        map_url: {type: string, format: uri}
+        route:
+          type: object
+          properties:
+            distance_miles: {type: number}
+            duration_seconds: {type: integer}
+            geometry: {type: object, description: GeoJSON LineString}
+        vehicle:
+          type: object
+          properties:
+            max_range_miles: {type: number}
+            mpg: {type: number}
+            tank_capacity_gallons: {type: number}
+        origin_purchase: {$ref: "#/components/schemas/Purchase"}
+        fuel_stops:
+          type: array
+          description: Physical en-route stops only.
+          items:
+            allOf:
+              - {$ref: "#/components/schemas/Purchase"}
+              - {type: object, properties: {sequence: {type: integer}}}
+        summary:
+          type: object
+          properties:
+            purchase_count: {type: integer, description: "Always en_route_stop_count + 1."}
+            en_route_stop_count: {type: integer}
+            total_gallons_purchased: {type: string}
+            total_fuel_cost: {type: string}
+            fuel_remaining_gallons: {type: string}
+            currency: {type: string, example: USD}
+        metadata:
+          type: object
+          properties:
+            initial_fill_policy: {type: string, enum: [TRIP_FUEL, FULL_TANK]}
+            dataset_version: {type: string}
+            corridor_miles: {type: number}
+            cache: {type: string, enum: [hit, miss]}
+            approximations: {type: array, items: {type: string}}
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: {type: string}
+            message: {type: string}
+            details: {type: object}
+            request_id: {type: string}

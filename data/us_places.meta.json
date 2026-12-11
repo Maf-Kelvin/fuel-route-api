@@ -1,0 +1,8 @@
+{
+  "source": "https://download.geonames.org/export/dump/US.zip",
+  "licence": "CC BY 4.0",
+  "downloaded": "2026-12-10",
+  "source_sha256": "a4fc178b089758a1b474eeca08359222481c2175e11d104b6fc0ca1acd149822",
+  "sha256": "353265e4251d4af48f0d220bc2f45a89a75ce86f5e0b5767e99b65c60bde7846",
+  "places": 183966
+}

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fuel route</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <style>
+    html, body, #map { height: 100%; margin: 0; }
+    #panel { position: absolute; z-index: 1000; right: 10px; top: 10px; background: #fff;
+             padding: 10px 14px; border-radius: 6px; font: 14px/1.5 sans-serif;
+             box-shadow: 0 1px 6px rgba(0,0,0,.3); }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="panel"></div>
+  {{ plan|json_script:"plan" }}
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script>
+    // Display only: everything shown here was computed by the Python backend.
+    const plan = JSON.parse(document.getElementById("plan").textContent);
+    const map = L.map("map");
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19, attribution: "&copy; OpenStreetMap contributors"
+    }).addTo(map);
+
+    const points = plan.route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+    map.fitBounds(L.polyline(points, {weight: 5}).addTo(map).getBounds(), {padding: [30, 30]});
+
+    // textContent keeps station names from being interpreted as HTML.
+    function lines(texts) {
+      const box = document.createElement("div");
+      for (const text of texts) {
+        const row = document.createElement("div");
+        row.textContent = text;
+        box.appendChild(row);
+      }
+      return box;
+    }
+    function marker(title, stop) {
+      L.marker([stop.station.latitude, stop.station.longitude]).addTo(map).bindPopup(lines([
+        title, stop.station.name, stop.station.city + ", " + stop.station.state,
+        "$" + Number(stop.price_per_gallon).toFixed(3) + " per gallon",
+        stop.gallons + " gal, $" + stop.cost, "Route mile " + stop.route_mile
+      ]));
+    }
+    L.circleMarker(points[0], {radius: 8, color: "green"}).addTo(map).bindTooltip("Start");
+    L.circleMarker(points[points.length - 1], {radius: 8, color: "red"})
+      .addTo(map).bindTooltip("Destination");
+    marker("Origin purchase", plan.origin_purchase);
+    plan.fuel_stops.forEach(stop => marker("Stop " + stop.sequence, stop));
+
+    const s = plan.summary;
+    document.getElementById("panel").appendChild(lines([
+      "Distance: " + plan.route.distance_miles + " miles",
+      "Fuel bought: " + s.total_gallons_purchased + " gal",
+      "Total cost: $" + s.total_fuel_cost,
+      "Stops after departure: " + s.en_route_stop_count
+    ]));
+  </script>
+</body>
+</html>

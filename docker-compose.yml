@@ -1,0 +1,68 @@
+# "db" is the application database. "db_test" is scratch space for tests and
+# trial migrations, started only with the "test" profile.
+x-app-env: &app-env
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY in .env}
+  DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+  INITIAL_FILL_POLICY: ${INITIAL_FILL_POLICY:-TRIP_FUEL}
+
+x-postgres-health: &postgres-health
+  test: ["CMD-SHELL", "pg_isready -U fuel -d fuel"]
+  interval: 3s
+  timeout: 3s
+  retries: 20
+
+services:
+  web:
+    build: {context: ., target: runtime}
+    environment:
+      <<: *app-env
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-false}
+      DATABASE_URL: postgres://fuel:${POSTGRES_PASSWORD}@db:5432/fuel
+      REDIS_URL: redis://redis:6379/0
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: fuel
+      POSTGRES_DB: fuel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: *postgres-health
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  db_test:
+    profiles: [test]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: fuel
+      POSTGRES_DB: fuel
+      POSTGRES_PASSWORD: scratch-only
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck: *postgres-health
+
+  test:
+    profiles: [test]
+    build: {context: ., target: test}
+    environment:
+      <<: *app-env
+      DJANGO_SETTINGS_MODULE: config.settings_test
+      DATABASE_URL: postgres://fuel:scratch-only@db_test:5432/fuel
+      REDIS_URL: redis://redis:6379/15
+    depends_on:
+      db_test: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+volumes:
+  pgdata:
