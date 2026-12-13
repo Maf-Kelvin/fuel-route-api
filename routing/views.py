@@ -15,6 +15,7 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
 from routing.errors import error_body
+from routing.request_id import current as request_id
 from routing.serializers import RouteRequestSerializer
 from routing.services.factory import get_planner
 from routing.services.planner import CacheService, CacheUnavailable
@@ -62,6 +63,7 @@ class RouteView(APIView):
         base = settings.PUBLIC_BASE_URL.rstrip("/")  # never the request Host header
         response = Response({
             **body,
+            "request_id": request_id(),
             "map_url": f"{base}/map/{body['plan_id']}/",
             "metadata": {**body["metadata"], "cache": cache_status},
         })

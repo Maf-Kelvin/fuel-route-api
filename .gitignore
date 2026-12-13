@@ -4,3 +4,14 @@ __pycache__/
 .pytest_cache/
 .venv/
 .DS_Store
+
+# Local demo and verification notes
+docs/LOOM-SCRIPT.md
+docs/LOCAL-VERIFICATION.md
+
+# Local verification output
+demo-results.txt
+
+# Local database backup and raw OSM downloads
+backup-*.sql
+data/raw/

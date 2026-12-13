@@ -1,6 +1,6 @@
 # Testing Strategy
 
-> **Status:** 83 tests passed in Docker against the isolated test database (import, geocoding, optimizer and oracle, matching, OSRM client, planner, API, Shapely index, schema). Real-world accuracy of station matching is not tested against ground truth.
+> **Status:** the original 83 tests pass unmodified against the new code (verified by running HEAD's `tests/` directory), and the full suite of 1,359 tests (1,276 new) passes. **These runs were in a development sandbox against a scratch PostgreSQL 16 aliased to the `db_test` host and a throwaway Redis, because Docker was unavailable there; they have not been run with `docker compose --profile test run --rm test pytest`.** About 1,000 of the new tests are seeded oracle comparisons. Without the `osmium` package (not in the Docker test image) the two OSM-pipeline tests are skipped. Real-world accuracy of station geocoding and of the routing provider's road distances is **not** tested here (no network).
 
 pytest and pytest-django in Docker Compose.
 
@@ -100,3 +100,18 @@ Zero distance and a distance rounding to `0.00` return 400; map retrieval with R
 - One provider call per uncached request, asserted.
 - Import accounts for all 8,151 rows: accepted US + excluded non-US + rejected = rows read.
 - Matched stations / unique eligible US IDs at least 95% (proposed; currently 92.74%, **not met**; if missed, report and decide, never fabricate).
+
+## Geocoding (`test_station_geocoding.py`, `test_osm_pipeline.py`)
+Unit tests for the matcher with hand-built OSM data: store-number match, city match, conflicting store number, ambiguity, node-plus-outline duplicates, near-centre-only (ineligible), configurable threshold, exit inference (not exact, not eligible, wrong highway rejected), city fallback, unresolved, station override, conflicting claims, cache hit and invalidation (OSM data, thresholds, address, one override), preservation and `--no-preserve`, override file validation. Database tests: provenance fields, city-level labelling and the eligibility policy, dataset-version changes (OSM data, threshold, override), cache hits on price-only re-imports, preservation after a failed rematch, a corrupt extract failing the run and keeping old coordinates, missing addresses rejected, the `geocoding_report` command. `test_osm_pipeline.py` runs the real extractor (pyosmium) on a small hand-written OSM file and feeds the CSVs to the matcher. Provider timeouts and rate limits do not apply to import: geocoding calls no service.
+
+## Detours (`test_detour_planner.py`, `test_api_detour.py`, Table cases in `test_osrm.py`)
+A fake road network (`RoadRouter`) with controllable outbound and return factors, unreachable points and failures: on-route stations reproduce the fixed-route answer; a detour adds distance, fuel and cost and totals reconcile; asymmetric outbound and return distances; the best exit is not the nearest point; negative detours are clamped; inaccessible stations; the detour limit; a cheap station losing to a dearer one once its detour is counted; a detour making a feasible journey infeasible (with details); driving order and per-leg range; one table request for many stations, batching and the call cap with the dearest stations dropped first; call counts; cache reuse when only the vehicle changes; provider failure and timeout becoming structured errors with nothing cached; degraded geometry with a short cache lifetime. Client tests cover Table and via-point requests (URL shape, retries, size limits, malformed replies, rate limit, timeout, `NoRoute`). API tests cover totals, request IDs, cache hit, map page, dataset-version invalidation, the eligibility policy, structured provider errors, Alaska/Hawaii/identical/invalid coordinates never reaching the provider.
+
+## Detour optimizer (`test_detour_optimizer.py`)
+An independent brute-force oracle (every ordered subset, every integer purchase schedule), 400 general and 600 clustered seeded cases, independent replay of every returned plan, named scenarios, equality with the fixed-route optimizer when detours are zero (150 seeds), Decimal exactness, and **mutation tests**: four deliberately broken rule sets are each caught, and disabling pruning changes no result. `scripts/oracle_sweep.py` runs the same comparison at scale; the large sweeps quoted in ALGORITHM.md B.10 were run with it and are not part of the committed suite.
+
+## Settings and migration (`test_settings_and_migration.py`)
+Invalid and valid values for each new setting; defaults; migration 0002 applied to rows created under 0001 (coordinates kept, nothing promoted to eligible, unresolved stay unresolved) and rolled back with the rows intact.
+
+## Not tested here
+Real routing-provider responses and limits (`scripts/probe_osrm.py`), real OSM extraction at scale, real match rates, end-to-end latency, the browser rendering of the map (only its JavaScript was syntax-checked and run once against stubs).

@@ -1,18 +1,26 @@
 openapi: 3.0.3
 info:
   title: Fuel Route API
-  version: "1.0"
+  version: "1.1"
   description: >
     Plans a driving route between two US locations and the cheapest fuel purchases
-    along it. Station positions are city-level approximations. Money and gallons
-    are strings to keep decimal precision.
+    along it, counting the road-network detour needed to reach each station. Station
+    positions carry a precision (`geocode.precision`); by default only verified overrides
+    and high-confidence OpenStreetMap matches are used. The plan is minimum-cost for the
+    evaluated (shortlisted) stations under the documented model, not a global optimum.
+    Money and gallons are strings to keep decimal precision. Every response carries an
+    X-Request-ID header. Station data © OpenStreetMap contributors (ODbL).
 servers:
   - url: http://localhost:8000
 paths:
   /api/v1/route/:
     post:
       summary: Plan a route and fuel purchases
-      description: One OSRM call for a new journey, none for a cached one. Anonymous, limited to 30 requests per minute.
+      description: >
+        A new journey makes typically 3 routing-provider calls (route, one table request, one
+        via-point route) and at most 2 + DETOUR_MAX_TABLE_CALLS; with detours disabled, one.
+        A cached journey makes none. metadata.routing_calls reports the count for the plan.
+        Anonymous, limited to 30 requests per minute.
       requestBody:
         required: true
         content:
@@ -26,6 +34,8 @@ paths:
       responses:
         "200":
           description: Plan
+          headers:
+            X-Request-ID: {schema: {type: string}, description: Same value as request_id in the body.}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/RoutePlan"}
@@ -88,12 +98,33 @@ components:
         state: {type: string}
         latitude: {type: number}
         longitude: {type: number}
+        geocode:
+          type: object
+          description: How the coordinate was obtained. Absent for legacy data without provenance.
+          properties:
+            precision: {type: string, enum: [override, osm_point, exit_inferred, city_centroid, none]}
+            method: {type: string}
+            confidence: {type: number, nullable: true}
+    Detour:
+      type: object
+      description: Road-network access to a fuel stop. All distances in miles.
+      properties:
+        exit_mile: {type: number, description: Route mile where the vehicle leaves the main route.}
+        reentry_mile: {type: number}
+        access_miles: {type: number, description: Road distance from the exit point to the station.}
+        return_miles: {type: number, description: Road distance from the station to the re-entry point (may differ).}
+        extra_miles: {type: number, description: "access + return - (reentry - exit); never negative."}
+        extra_gallons: {type: string}
+        extra_fuel_cost: {type: string, description: "extra_gallons at this stop's price; an attribution, the exact total is in summary."}
+        leg_miles: {type: number, description: Distance driven to reach this stop from the previous one.}
+        exit_point: {type: array, items: {type: number}, minItems: 2, maxItems: 2, description: "[lon, lat]"}
+        reentry_point: {type: array, items: {type: number}, minItems: 2, maxItems: 2, description: "[lon, lat]"}
     Purchase:
       type: object
       properties:
         station: {$ref: "#/components/schemas/Station"}
-        route_mile: {type: number}
-        offset_miles: {type: number, description: "Distance from the route (from the start, for the origin purchase)."}
+        route_mile: {type: number, description: "Where the vehicle leaves the main route for this stop (detour.exit_mile)."}
+        offset_miles: {type: number, description: "Straight-line distance from the route (from the start, for the origin purchase). Not the road detour."}
         price_per_gallon: {type: string, example: "2.75566666"}
         gallons: {type: string, example: "50.000"}
         cost: {type: string, example: "137.78"}
@@ -101,6 +132,7 @@ components:
       type: object
       properties:
         plan_id: {type: string}
+        request_id: {type: string}
         map_url: {type: string, format: uri}
         route:
           type: object
@@ -108,6 +140,21 @@ components:
             distance_miles: {type: number}
             duration_seconds: {type: integer}
             geometry: {type: object, description: GeoJSON LineString}
+          description: The main route; its distance does not include detours.
+        journey:
+          type: object
+          description: The modelled drive including detours. Absent when detours are disabled.
+          properties:
+            main_route_miles: {type: number}
+            detour_miles: {type: number}
+            total_driving_miles: {type: number, description: "main_route_miles + detour_miles; the distance fuel is computed for."}
+            legs:
+              type: array
+              items: {type: object, properties: {to: {type: string}, miles: {type: number}}}
+            geometry: {type: object, nullable: true, description: GeoJSON LineString through the chosen stops}
+            geometry_source: {type: string, enum: [routing_via_route, main_route, unavailable]}
+            road_check_miles: {type: number, nullable: true}
+            model_delta_miles: {type: number, nullable: true}
         vehicle:
           type: object
           properties:
@@ -121,7 +168,10 @@ components:
           items:
             allOf:
               - {$ref: "#/components/schemas/Purchase"}
-              - {type: object, properties: {sequence: {type: integer}}}
+              - type: object
+                properties:
+                  sequence: {type: integer}
+                  detour: {$ref: "#/components/schemas/Detour"}
         summary:
           type: object
           properties:
@@ -139,6 +189,30 @@ components:
             corridor_miles: {type: number}
             cache: {type: string, enum: [hit, miss]}
             approximations: {type: array, items: {type: string}}
+            degraded: {type: boolean, description: "True when journey geometry could not be fetched; the plan is intact and cached briefly."}
+            optimality: {type: string}
+            routing_calls:
+              type: object
+              description: Provider calls made to create this plan (not updated on a cache hit).
+              properties:
+                route: {type: integer}
+                table: {type: integer}
+                via: {type: integer}
+                total: {type: integer}
+            detour:
+              type: object
+              properties:
+                enabled: {type: boolean}
+                visits_in_corridor: {type: integer}
+                shortlisted: {type: integer}
+                evaluated: {type: integer}
+                unreachable: {type: integer}
+                over_detour_limit: {type: integer}
+                dropped_for_call_limit: {type: integer}
+                table_calls: {type: integer}
+                table_points_per_call: {type: array, items: {type: integer}}
+                max_extra_miles: {type: number}
+                timing_ms: {type: object, additionalProperties: {type: number}}
     Error:
       type: object
       properties:
@@ -147,5 +221,7 @@ components:
           properties:
             code: {type: string}
             message: {type: string}
-            details: {type: object}
+            details:
+              type: object
+              description: "For NO_FEASIBLE_FUEL_PLAN: gap_start_mile, next_station_mile, max_range_miles and, with detours, detour_candidates_evaluated / _unreachable / _over_limit."
             request_id: {type: string}

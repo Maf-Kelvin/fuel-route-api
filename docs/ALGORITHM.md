@@ -1,5 +1,11 @@
 # Fuel Optimization Algorithm
 
+> **Two models.** Part A (sections 1 to 9 below) is the fixed-route algorithm: stations sit
+> at positions along the route and detours are ignored. It runs when `DETOUR_ENABLED=false`
+> and its proof is unchanged. **Part B (end of this file) is the detour-aware algorithm that
+> runs by default.** It replaces Part A's greedy procedure, because Part A's proof assumes
+> fixed positions, which detours break (B.1). Part B has its own proof and validation.
+
 > **Status:** implemented in `routing/services/optimizer.py`, `visits.py`, `station_match.py` and `pricing.py`. The proof is hand-written and has not been machine-checked.
 
 ## 1. Problem
@@ -253,3 +259,218 @@ The remaining-fuel identity is exact in miles of range, and holds for gallons up
 ```
 
 `D / MPG` is unrounded here. The extra 0.0005 applies only when unrounded remaining fuel is not exactly representable in 3 places. In an optimal `TRIP_FUEL` plan, or `FULL_TANK` with `D >= R`, remaining fuel is 0 and the tighter `0.0005 × n` applies. With `FULL_TANK` and `D < R`, `n = 1`, so the bound is 0.001 gallons.
+
+
+---
+
+# Part B. Detour-aware optimization
+
+Used when `DETOUR_ENABLED=true` (the default). Code: `routing/services/detour.py`
+(access distances) and `routing/services/detour_optimizer.py` (the optimizer).
+
+## B.1 Why Part A's proof does not carry over
+
+Part A rests on one fact: every candidate has a fixed odometer position, so the distance
+between any two purchase points does not depend on which stops are chosen. With road
+detours, a station's odometer position depends on the detours of every earlier stop, so
+positions are path-dependent and the fixed-route lower bound and greedy argument no longer
+apply. Part B models legs instead of positions.
+
+## B.2 Model
+
+Units: all distances and fuel are integer **hundredths of a mile of range**. `R` is the
+maximum range in those units, `p` a price per gallon scaled by 10^8 to an integer. Fuel is
+measured as range, so 10 MPG vs another MPG only scales the final dollar cost.
+
+**Route-access nodes.** A node is one visit to one station with four integers:
+
+- `e`: route mile where the vehicle leaves the main route,
+- `r >= e`: route mile where it rejoins,
+- `a`: road distance route(e) -> station,
+- `b`: road distance station -> route(r) (separate from `a`, so one-way and asymmetric
+  roads are respected).
+
+Its **extra distance** is `a + b - (r - e)`; it is never negative (B.7 explains the clamp).
+The origin is node 0 with `e = r = a = b = 0` and the price of the best nearby station; the
+destination is a final stop at mile `D` with `a = 0`.
+
+**Legs.** Driving from stop `i` to stop `j` means: rejoin the route at `r_i`, follow it to
+`e_j`, leave, reach the station:
+
+    L(i, j) = b_i + (e_j - r_i) + a_j          valid only if r_i <= e_j and L(i, j) <= R
+
+Journey distance is the sum of the legs of the chosen sequence. This equals
+`D + sum(extra)` over the chosen stops.
+
+**Order.** Sort nodes by `(e, r, station, a, b)`. An edge `i -> j` exists when `r_i <= e_j`.
+Because nodes are sorted by `e`, a backwards edge (`j` before `i` in sort order) can only
+join two nodes with `e = r` at one identical route point (`e_i = r_i = e_j = r_j`): then
+either order is allowed and they are processed as a *same-point group*. A node is used at
+most once per plan. The same physical station may appear as several nodes (visits at
+different route miles).
+
+**Fuel.** A plan is a sequence `v_0 = origin, v_1 ... v_m, v_{m+1} = destination`. Let
+`d_k` be the fuel on leaving `v_k` (after buying), `f_k = d_{k-1} - L_{k-1}` the fuel on
+arriving (`f_0 = 0`), and `z_k = d_k - f_k` the amount bought. Constraints:
+
+    z_k >= 0,    d_k <= R,    d_k >= L_k     (the next leg is reachable)
+
+`TRIP_FUEL`: `d_0` is free (the tank starts empty). `FULL_TANK`: `d_0 = R`.
+**Cost** = `sum p_k z_k` (stops 0..m; the destination buys nothing). Substituting `z_k`:
+
+    cost = sum_{k=0..m} (p_k - p_{k+1}) d_k + sum_{k=1..m} p_k L_{k-1},     p_{m+1} := 0
+
+## B.3 The optimization problem
+
+Given the nodes, choose a valid sequence and fuel levels `d_k` minimizing cost, or report
+infeasibility. "Valid" includes the range constraint on every leg, which is where detours
+enter feasibility: a station that is reachable on the route can be unreachable once its
+`a` and `b` are added.
+
+## B.4 Lemmas
+
+Fix an instance. Call a plan *reduced* if every stop `k = 1..m` has `z_k > 0` (every stop
+buys something).
+
+**Lemma 1 (non-buying stops can be dropped).** If `z_k = 0` for some `1 <= k <= m`, deleting
+`v_k` gives a valid plan of no greater cost.
+*Proof.* `L(i,k) + L(k,j) - L(i,j) = a_k + b_k - (r_k - e_k) >= 0`, so the new leg is no
+longer than the two it replaces; it is valid because `r_i <= e_k <= r_k <= e_j`. Since
+`z_k = 0`, `d_i >= L(i,k) + L(k,j) >= L(i,j)`, so the new leg is within range, and arrival
+fuel at `v_j` rises by the distance saved. Keep `v_j`'s departure fuel as it was by buying
+correspondingly less there (if the extra arrival fuel exceeds what `v_j` bought, it departs
+with more fuel, which can only relax later constraints). Capacity holds because arrival fuel
+never exceeds `d_i <= R`, and no purchase grows, so cost does not increase. ∎
+
+**Lemma 2 (buy just enough before a strictly cheaper stop).** In every optimal plan, if
+`p_{k+1} < p_k` then `d_k = max(L_k, f_k)`.
+*Proof.* Otherwise `d_k > L_k` (so `f_{k+1} > 0`) and `d_k > f_k` (so `z_k > 0`). Move one
+unit from `z_k` to `z_{k+1}`: `d_k` and the fuel on arrival at `v_{k+1}` each fall by one,
+`d_{k+1}` is unchanged, all constraints still hold, and cost falls by `p_k - p_{k+1} > 0`.
+Contradiction. For the destination (`p_{m+1} = 0 < p_m`) this says the last stop buys exactly
+what it needs. ∎
+
+**Lemma 3 (fill before an equal-or-dearer stop).** Among optimal plans with the fewest stops,
+take one that is lexicographically greatest in `(d_0, d_1, ..., d_m)`. In it, if
+`p_{k+1} >= p_k` and `v_k` is not a forced-full origin, then `d_k = R`.
+*Proof.* Suppose `d_k < R`. The plan is reduced (otherwise Lemma 1 gives an optimal plan
+with fewer stops), so `z_{k+1} > 0` (for `k = m`, Lemma 2 applies instead because
+`p_{m+1} = 0`). Move one unit from `z_{k+1}` to `z_k`: capacity at `v_k` allows it
+(`d_k < R`), `d_{k+1}` is unchanged, cost changes by `p_k - p_{k+1} <= 0`. The new plan is
+optimal, has the same number of stops and a lexicographically greater `d`. Contradiction.
+Lemma 2 still holds in the new plan, since it holds for every optimal plan. ∎
+
+**Corollary (restricted transitions suffice).** Some optimal plan is reduced and, for every
+consecutive pair, leaves `v_k` with
+
+    d_k = max(f_k, L_k)   if p_{k+1} < p_k          (rule R1)
+    d_k = R               otherwise                  (rule R2; the origin is forced to R
+                                                      under FULL_TANK)
+
+The same argument applies to every suffix problem (start at node `j` with arrival fuel `f`),
+which is what the dynamic program needs.
+
+## B.5 Dominance
+
+State = (node `j`, arrival fuel `f`, cost so far `c`, set `U` of stations already used at
+`j`'s route point, for same-point groups). **State `B = (c2, f2, U2)` dominates `A = (c1, f1, U1)` at node `j`
+when `U2 ⊆ U1` and `c2 + p_j * max(0, f1 - f2) <= c1`.**
+
+*Proof.* Take any continuation of `A` that departs `j` with fuel `d_A >= f1`. `B` departs
+with `d_B = max(d_A, f2)`; if `f2 < d_A` it buys `d_A - f2` here at price `p_j`. Its cost
+at `j` is at most `A`'s: if `f2 >= d_A` then `f2 >= f1` and `c2 <= c1`; otherwise
+`c2 + p_j(d_A - f2) <= c2 + p_j max(0, f1 - f2) + p_j(d_A - f1) <= c1 + p_j(d_A - f1)`.
+`B` then follows `A`'s route (allowed because `U2 ⊆ U1`) with at least as much fuel at
+every node, and can always reduce its later purchases to match `A`'s departures, so it never
+costs more. ∎
+
+The condition `U2 ⊆ U1` matters. An earlier version of this code pruned on `(c, f)` alone
+and the oracle found optimal plans it discarded (B.10).
+
+## B.6 Algorithm
+
+1. Sort nodes; index 0 is the origin, `1..n` the stations, `n+1` the destination.
+2. Process indexes in order. For a single node: prune its states by B.5, then relax every
+   edge `i -> j` with `r_i <= e_j`, `e_j - r_i <= R`, `L(i,j) <= R`: compute `d_k` by R1/R2
+   (`departure_fuel`), skip if `d < L`, and add a state at `j` with cost
+   `c + p_i (d - f)`, arrival fuel `d - L`, odometer `+ L`.
+3. A same-point group is processed to a fixpoint (repeat prune-and-relax until no member
+   receives a new state); a node is never reused within the group (the set `U`).
+4. The answer is the cheapest state at the destination, ties broken by shorter total
+   distance, then by node order (deterministic). Reconstruct by following predecessors.
+5. If the destination is unreachable, report the farthest route mile reachable and the
+   next station beyond it (`Infeasible`), as in Part A.
+
+All arithmetic is integer: distances and fuel in hundredths of a mile, costs as
+`price * 10^8 * range`. Dollars are computed once at the end by the same exact `Decimal`
+routine as Part A (`summarize`), so there are no phantom purchases or rounding-induced
+infeasibility.
+
+## B.7 Where distances come from (and what is approximate)
+
+`detour.py` samples route *anchors* at `DETOUR_ANCHOR_OFFSETS_MILES` around each station's
+projection (default -2, 0, +2 miles), asks the routing provider's Table service for the
+full road-distance matrix between anchors and stations in one request per batch, and for each
+station picks the anchor pair `(x, y)`, `x <= y`, minimizing `a(x) + b(y) - (y - x)`. The
+nearest route point is **not** assumed best: the oracle-style unit test forces a case where
+the best exit is two miles earlier. Road distances are rounded **up** to hundredths of a mile.
+If the provider's numbers make a detour shorter than the route it replaces (snapping noise),
+`b` is raised so the extra distance is zero; a detour is never reported as a saving.
+
+## B.8 What the guarantee covers, and what it does not
+
+**Guaranteed (proved in B.4/B.5, validated in B.10):** for the nodes the optimizer is given,
+the plan is a minimum-cost plan under the leg model above, with exact arithmetic, or the
+journey is correctly reported infeasible.
+
+**Not guaranteed. The result is *not* the global optimum over all possible drives:**
+
+- **Shortlist (heuristic).** At most `DETOUR_MAX_CANDIDATES` visits are evaluated, chosen by
+  price within route stretches *before* road distances are known. A better station that was
+  not shortlisted is invisible to the optimizer. The response reports how many were
+  considered, shortlisted and evaluated (`metadata.detour`).
+- **One exit/re-entry pair per station**, from a few anchors, not every possible ramp.
+- **The vehicle rejoins the main route between stops.** Driving directly from one station to
+  the next by local roads is not modelled.
+- **Origin.** The first purchase is priced from a station near the start and its access
+  distance is not modelled (unchanged from Part A, section 4.3).
+- Station positions are whatever is stored, with their precision; only override and
+  high-confidence OSM positions are used by default.
+- Prices are static; no traffic, tolls, time limits or fuel-card discounts.
+- The routing provider's distances are taken as exact; the final via-point route is a check
+  (`journey.model_delta_miles`), not an input.
+
+## B.9 Complexity
+
+Let `n` be the nodes and `s` the states kept per node. Relaxation is `O(n * s)` edges per node,
+so `O(n^2 s)` overall. `s` is bounded by dominance but has no proved polynomial bound;
+same-point groups multiply it by at most `2^g` for a group of size `g`. The shortlist caps
+`n` (default 20). **Measured** (this sandbox, random instances on a 2,500-mile route with 500
+miles of range, wall clock): 20 nodes 0.2 ms, 40 nodes 1.1 ms, 60 nodes 2.8 ms, 100 nodes
+16 ms. Stations sharing one exit (the exponential case): 8 stations 1.3 ms, 10 stations
+2.4 ms, 12 stations 4.8 ms. Planning with 20 evaluated stations spent under 1 ms in the
+optimizer (`scripts/measure_offline.py`).
+
+## B.10 Validation
+
+- **Independent oracle** (`tests/test_detour_optimizer.py`): enumerates every ordered subset
+  of nodes and, for each, every integer purchase schedule by dynamic programming over fuel.
+  It shares no code with the optimizer and uses no lemma. The test suite compares costs and
+  feasibility on 1,000 seeded cases (400 general, 600 with stations clustered on identical
+  points) and replays each returned plan independently (fuel within `[0, R]`, cost adds up,
+  stops ordered, route continuity).
+- **Larger sweeps, run ad hoc and reproducible with `scripts/oracle_sweep.py`:** 40,000 general
+  and 40,000 clustered cases after the final fix, 0 mismatches. Roughly half of the cases are
+  infeasible and are checked too.
+- **What the sweeps found.** A 6,000-case sweep disagreed twice: the first model ordered nodes
+  strictly by index and could not visit two stations at one exit in the cheaper order (fixed
+  by same-point groups). A clustered sweep then found six more: dominance pruning that ignored
+  which stations were already used at a point (fixed by the set `U`). The 1,000-case suite
+  alone did not expose either. Both are now permanent regression tests.
+- **Mutation tests:** always-exact, always-fill, inverted-price rules and fuel-blind dominance
+  are each caught by the oracle comparison; disabling pruning entirely changes no result
+  (pruning is an optimization only).
+- **Regression against Part A:** with `a = b = 0` and `e = r` the detour optimizer returns the
+  same cost as the proven fixed-route optimizer on 150 seeded cases.
+- Not covered by the oracle: the route-access evaluation (`detour.py`) is tested separately
+  with a fake road network; real provider distances are unverified here (see docs/TESTING.md).

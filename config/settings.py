@@ -42,6 +42,7 @@ INSTALLED_APPS = [
     "routing",
 ]
 MIDDLEWARE = [
+    "routing.request_id.RequestIdMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.common.CommonMiddleware",
 ]
@@ -85,6 +86,49 @@ PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL") or (
     "http://localhost:8000" if DEBUG else _required("PUBLIC_BASE_URL")
 )
 
+
+
+def _number(name: str, default: str, low: float, high: float) -> float:
+    """Read a bounded number from the environment, failing loudly at startup."""
+    try:
+        value = float(os.environ.get(name, default))
+    except ValueError:
+        raise ImproperlyConfigured(f"{name} must be a number.") from None
+    if not low <= value <= high:
+        raise ImproperlyConfigured(f"{name} must be between {low:g} and {high:g}.")
+    return value
+
+
+def _flag(name: str, default: str) -> bool:
+    value = os.environ.get(name, default).strip().lower()
+    if value not in ("true", "false"):
+        raise ImproperlyConfigured(f"{name} must be true or false.")
+    return value == "true"
+
+
+# Station geocoding (offline OSM). Thresholds are part of the dataset version.
+GEOCODE_MIN_CONFIDENCE = _number("GEOCODE_MIN_CONFIDENCE", "0.85", 0.5, 1.0)
+GEOCODE_CANDIDATE_RADIUS_MILES = _number("GEOCODE_CANDIDATE_RADIUS_MILES", "20", 1, 100)
+GEOCODE_EXIT_RADIUS_MILES = _number("GEOCODE_EXIT_RADIUS_MILES", "1.5", 0.1, 10)
+ALLOW_CITY_LEVEL_ROUTING = _flag("ALLOW_CITY_LEVEL_ROUTING", "false")
+
+# Road-network detours (OSRM Table). Hard limits bound external calls per request.
+DETOUR_ENABLED = _flag("DETOUR_ENABLED", "true")
+DETOUR_MAX_CANDIDATES = int(_number("DETOUR_MAX_CANDIDATES", "20", 1, 500))
+DETOUR_MAX_TABLE_CALLS = int(_number("DETOUR_MAX_TABLE_CALLS", "3", 1, 10))
+DETOUR_MAX_EXTRA_MILES = _number("DETOUR_MAX_EXTRA_MILES", "15", 0.1, 100)
+OSRM_TABLE_MAX_COORDINATES = int(_number("OSRM_TABLE_MAX_COORDINATES", "100", 4, 10000))
+try:
+    DETOUR_ANCHOR_OFFSETS_MILES = tuple(
+        sorted({float(v) for v in
+                os.environ.get("DETOUR_ANCHOR_OFFSETS_MILES", "-2,0,2").split(",")})
+    )
+except ValueError:
+    raise ImproperlyConfigured(
+        "DETOUR_ANCHOR_OFFSETS_MILES must be comma-separated numbers.") from None
+if not DETOUR_ANCHOR_OFFSETS_MILES or any(abs(v) > 25 for v in DETOUR_ANCHOR_OFFSETS_MILES):
+    raise ImproperlyConfigured("DETOUR_ANCHOR_OFFSETS_MILES needs 1+ values within 25 miles.")
+
 if ORIGIN_RADIUS_MILES < CORRIDOR_MILES:
     raise ImproperlyConfigured("ORIGIN_RADIUS_MILES must be at least CORRIDOR_MILES.")
 if INITIAL_FILL_POLICY not in ("TRIP_FUEL", "FULL_TANK"):
@@ -94,11 +138,15 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 USE_TZ = True
 TIME_ZONE = "UTC"
 
-# Dataset inputs. The last three arrive with geocoding; until then they are absent
-# and hash as empty files, so adding them later produces a new dataset version.
+# Dataset inputs. Optional files that are absent hash as empty files, so adding
+# them later produces a new dataset version.
 FUEL_PRICES_PATH = BASE_DIR / "data" / "fuel-prices.csv"
 GAZETTEER_PATH = BASE_DIR / "data" / "us_places.csv"
+# Verified manual coordinates keyed by OPIS station ID (replaces city/state overrides).
 OVERRIDES_PATH = BASE_DIR / "data" / "geocode_overrides.csv"
+# Offline OpenStreetMap extracts produced by scripts/osm_extract.py.
+OSM_FUEL_PATH = BASE_DIR / "data" / "osm_fuel.csv"
+OSM_JUNCTIONS_PATH = BASE_DIR / "data" / "osm_junctions.csv"
 BOUNDARY_PATH = BASE_DIR / "data" / "us_boundary.geojson"
 
 LOGGING = {

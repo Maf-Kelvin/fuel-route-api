@@ -33,7 +33,7 @@ Status of all records: **accepted**.
 - **Trade-off:** Reviewers need Docker.
 - **Revisit:** PostGIS if spatial queries move into the database.
 
-## 5. Offline geocoding
+## 5. Offline geocoding (city level; extended by 13)
 - **Options:** Live geocoding API; offline gazetteer.
 - **Decision:** GeoNames offline.
 - **Rationale:** No request-time calls; reproducible.
@@ -47,7 +47,7 @@ Status of all records: **accepted**.
 - **Trade-off:** Planar, so needs a second pass; held per process.
 - **Revisit:** Frequently changing or far larger data.
 
-## 7. Greedy optimizer
+## 7. Greedy optimizer (fixed-route; superseded as the default by 14)
 - **Options:** Greedy look-ahead; dynamic programming; linear programming.
 - **Decision:** Greedy look-ahead (retained).
 - **Rationale:** Attains the optimal cost under the stated model ([proof](ALGORITHM.md#6-correctness)); simple and explainable. A brute-force oracle validates the implementation.
@@ -87,3 +87,24 @@ Status of all records: **accepted**.
 
 ## 12. Dependencies
 Django, DRF, psycopg, redis, Shapely, an HTTP client (`requests`), gunicorn, pytest, pytest-django. The OpenAPI description is written by hand (`docs/openapi.yaml`) rather than generated, to avoid a dependency whose Django 6.1 support was not verified. Exact versions are pinned in `requirements.txt` and compatibility-tested in Phase 2.
+
+## 13. Station geocoding from offline OpenStreetMap data
+**Context.** The price file has no coordinates, and 99.9% of its addresses are highway exits or junctions, not street addresses, so street geocoders (the Census geocoder and similar) would resolve almost none. City-level GeoNames positions put 63.6% of stations on a coordinate shared with another station (largest stack: 22).
+**Decision.** Match stations offline to OpenStreetMap fuel features (Tier 1) and infer from motorway exit numbers (Tier 2), recording provenance, precision and confidence per station. No per-request or bulk online geocoding; public Nominatim is not used.
+**Consequences.** ODbL attribution and local data handling; match rates unknown until measured; matching rules are heuristic and versioned; inference is never presented as exact.
+
+## 14. Detour-aware optimization by dynamic programming
+**Context.** The greedy proof needs fixed positions; with detours, positions depend on earlier stops.
+**Decision.** Model legs `L(i,j) = b_i + (e_j - r_i) + a_j` and solve exactly with a fuel-state dynamic program, purchase rules R1/R2 and dominance pruning, validated against an independent brute-force oracle. Same-point stations are visited in either order (an oracle sweep found this was needed).
+**Consequences.** Slower than greedy but milliseconds at 20 to 100 candidates; exact only for the shortlisted candidates and the rejoin-the-route model (ALGORITHM.md B.8); the fixed-route optimizer remains for `DETOUR_ENABLED=false`.
+
+## 15. Bounded, batched road distances
+**Decision.** One Table request (anchors and stations together) per batch of at most `OSRM_TABLE_MAX_COORDINATES` points, at most `DETOUR_MAX_TABLE_CALLS` batches, over a price-and-position shortlist; plus one via-point route to draw and check the modelled drive.
+**Consequences.** Typically 3 provider calls per uncached plan (route, table, via), up to 5 in the worst case; this exceeds the "one ideal" target and is disclosed in every response. The shortlist is a heuristic made before road distances are known. A self-hosted OSRM removes the public server's limits.
+
+## 16. Routing eligibility policy
+**Decision.** Only verified overrides and high-confidence OSM matches are routable; exit inferences, city centres, ambiguous and unresolved stations are not, enforced by a database constraint. `ALLOW_CITY_LEVEL_ROUTING` is an explicit, labelled opt-in.
+**Consequences.** After upgrading, nothing is routable until geocoding runs. The original tests, which build plans from city-level stations, run with the opt-in enabled in `config/settings_test.py`; new tests exercise the default policy.
+
+## 17. Request IDs
+**Decision.** A middleware assigns every request an ID (or accepts a tame caller-supplied one), returns it in `X-Request-ID`, error bodies and success bodies, and logs it with method, path, status and duration.

@@ -1,12 +1,12 @@
 """One JSON error shape for every failure."""
 
 import logging
-import uuid
 
 from django.http import JsonResponse
 from rest_framework import exceptions
 from rest_framework.response import Response
 
+from routing.request_id import current as request_id
 from routing.services.planner import PlanningError
 
 logger = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ DRF_CODES = {
 
 def error_body(code: str, message: str, details: dict | None = None) -> dict:
     return {"error": {"code": code, "message": message, "details": details or {},
-                      "request_id": uuid.uuid4().hex[:8]}}
+                      "request_id": request_id()}}
 
 
 def exception_handler(error: Exception, context: dict) -> Response:

@@ -12,12 +12,13 @@ import re
 import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 GAZETTEER_COLUMNS = ("geonameid", "name", "ascii_name", "state", "latitude",
                      "longitude", "population")
-OVERRIDE_COLUMNS = ("city", "state", "latitude", "longitude", "source")
+OVERRIDE_COLUMNS = ("city", "state", "latitude", "longitude", "source")  # legacy, Gazetteer only
+STATION_OVERRIDE_COLUMNS = ("opis_id", "latitude", "longitude", "source", "verified_by")
 ABBREVIATIONS = {"st": "saint", "ft": "fort", "mt": "mount"}
 
 
@@ -27,11 +28,49 @@ class GeocodingError(Exception):
 
 @dataclass(frozen=True)
 class Location:
-    """Coordinates and how they were obtained."""
+    """Coordinates and how they were obtained.
 
-    status: str  # matched | ambiguous | override | unresolved
+    `precision` says what the coordinate is (docs/DATA-INTEGRATION.md, section 5):
+    override | osm_point | exit_inferred | city_centroid | none. A bare
+    `Location("matched", lat, lon)` is a city-level gazetteer match.
+    """
+
+    status: str  # matched | ambiguous | override | unresolved | osm_match | inferred_exit
     latitude: float | None = None
     longitude: float | None = None
+    precision: str = ""
+    method: str = ""
+    provider: str = ""
+    confidence: float | None = None
+    eligible: bool = False  # may route planning use this station?
+    detail: dict = field(default_factory=dict, compare=False)
+    input_hash: str = ""
+    normalized_address: str = ""
+    source_version: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.precision:
+            if self.status == "unresolved":
+                precision = "none"
+            elif self.status == "override":
+                precision = "city_centroid"  # a city-keyed override is still city-level
+            else:
+                precision = "city_centroid"
+            object.__setattr__(self, "precision", precision)
+        if not self.method and self.precision == "city_centroid":
+            object.__setattr__(self, "method", "gazetteer_city")
+            object.__setattr__(self, "provider", self.provider or "geonames-city")
+
+
+@dataclass(frozen=True)
+class StationOverride:
+    """A manually verified coordinate for one station ID."""
+
+    opis_id: int
+    latitude: float
+    longitude: float
+    source: str
+    verified_by: str
 
 
 UNRESOLVED = Location("unresolved")
@@ -128,3 +167,45 @@ class Gazetteer:
             return UNRESOLVED
         ids, (_, latitude, longitude) = found
         return Location("ambiguous" if len(ids) > 1 else "matched", latitude, longitude)
+
+
+def load_station_overrides(path: Path | None) -> dict[int, StationOverride]:
+    """Read verified per-station coordinates. An absent file means no overrides.
+
+    Columns: opis_id,latitude,longitude,source,verified_by. Every row needs a
+    source and a verifier, because an override bypasses all automated checks.
+    The old city/state format is refused rather than silently reinterpreted.
+    """
+    if not path or not Path(path).is_file():
+        return {}
+    found: dict[int, StationOverride] = {}
+    with Path(path).open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        header = reader.fieldnames or []
+        if "city" in header and "opis_id" not in header:
+            raise GeocodingError(
+                f"{Path(path).name} uses the retired city/state format; "
+                "overrides are now keyed by opis_id (docs/DATA-INTEGRATION.md)"
+            )
+        missing = [c for c in STATION_OVERRIDE_COLUMNS if c not in header]
+        if missing:
+            raise GeocodingError(f"{Path(path).name} is missing columns: {', '.join(missing)}")
+        for row in reader:
+            if not any((value or "").strip() for value in row.values()):
+                continue
+            try:
+                ident = int(row["opis_id"])
+            except (TypeError, ValueError):
+                raise GeocodingError(
+                    f"override has an invalid opis_id: {row['opis_id']!r}") from None
+            if not row["source"].strip() or not row["verified_by"].strip():
+                raise GeocodingError(f"override {ident} needs a source and verified_by")
+            if ident in found:
+                raise GeocodingError(f"duplicate override for station {ident}")
+            latitude, longitude = _coordinates(row, path)
+            if not (24 <= latitude <= 50 and -125 <= longitude <= -66):
+                raise GeocodingError(f"override {ident} lies outside the contiguous US")
+            found[ident] = StationOverride(
+                ident, latitude, longitude, row["source"].strip(), row["verified_by"].strip()
+            )
+    return found

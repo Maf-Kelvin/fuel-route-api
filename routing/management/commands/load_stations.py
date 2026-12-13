@@ -22,6 +22,11 @@ class Command(BaseCommand):
         parser.add_argument("--file", type=Path, default=settings.FUEL_PRICES_PATH)
         parser.add_argument("--report", type=Path, help="also write the full report as JSON")
         parser.add_argument("--dry-run", action="store_true", help="validate; write no data")
+        parser.add_argument(
+            "--no-preserve", action="store_true",
+            help="re-import even if inputs are unchanged and do not keep earlier OSM "
+                 "matches that the current inputs no longer reproduce",
+        )
 
     def handle(self, *args, **options) -> None:
         try:
@@ -29,7 +34,7 @@ class Command(BaseCommand):
                 dataset = read_dataset(options["file"])
                 status, report = "dry run", build_report(dataset, geocode(dataset))
             else:
-                run = import_stations(options["file"])
+                run = import_stations(options["file"], preserve=not options["no_preserve"])
                 status, report = run.status, run.report
         except (DatasetError, GeocodingError, ImportLocked, OSError) as error:
             raise CommandError(str(error)) from error

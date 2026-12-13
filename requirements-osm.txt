@@ -1,0 +1,2 @@
+# Only needed to build the OSM extracts (scripts/osm_extract.py); not used by the app or tests.
+osmium>=4.0

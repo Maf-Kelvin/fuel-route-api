@@ -85,8 +85,12 @@ flowchart LR
 
 The client validates the status code, `code`, geometry, distance and how far OSRM snapped each endpoint. OSRM `NoRoute` or `NoSegment` maps to `ROUTE_NOT_FOUND` even though it arrives as HTTP 400. The client measures the distance from each requested coordinate to its snapped waypoint; more than 5 mi is a `VALIDATION_ERROR` naming that endpoint. Distance is converted to the canonical `D` ([ALGORITHM.md](ALGORITHM.md#2-definitions)). Before every attempt, including retries, the client must obtain a shared Redis token that limits outbound calls to 1 per second across all workers using that Redis (see section 9). The public server cannot exclude countries (see section 11).
 
+**Table and via-point calls (detours).** The same client also issues `GET .../table/v1/driving/{coords}?annotations=distance&sources=...&destinations=...` (at most `OSRM_TABLE_MAX_COORDINATES` coordinates, null entries for unreachable pairs, shape validated) and `GET .../route/v1/driving/{via points}` for the journey geometry. All three share one retry loop and one rate limiter (a token per HTTP attempt). The planner wraps the client per request to count calls by kind and caches table results by coordinates. See [ALGORITHM.md](ALGORITHM.md#b7-where-distances-come-from-and-what-is-approximate).
+
 ## 6. Geocoding
-Accepted: `"City, ST"` and `"lat,lon"`. City names use the same gazetteer as the import. US membership of coordinates is tested against a US Census cartographic boundary polygon (public domain), since a bounding box would admit parts of Canada and Mexico. Alaska and Hawaii return `UNSUPPORTED_REGION` because there are no prices. The boundary file is part of the dataset version.
+**Request locations.** Accepted: `"City, ST"` and `"lat,lon"`. City names use the same gazetteer as the import. US membership of coordinates is tested against a US Census cartographic boundary polygon (public domain), since a bounding box would admit parts of Canada and Mexico. Alaska and Hawaii return `UNSUPPORTED_REGION` because there are no prices. The boundary file is part of the dataset version. City overrides are no longer applied to request locations.
+
+**Station coordinates** are produced offline at import time, never per request: verified station-ID override, then individual OpenStreetMap match, then exit inference, then the city-level fallback, each with provenance and an eligibility flag ([DATA-INTEGRATION.md](DATA-INTEGRATION.md#5-station-geocoding)). `StationGeocoder` (`station_geocoder.py`) is plain Python with no database access; the importer supplies the previous results for caching and preservation.
 
 ## 7. Spatial matching
 The STRtree is planar and works in degrees, so it is only a coarse filter:
@@ -100,9 +104,12 @@ The STRtree is planar and works in degrees, so it is only a coarse filter:
 Route mileage is the cumulative haversine length scaled to OSRM's total. Loops and out-and-back routes can therefore yield several candidates for one station.
 
 ## 8. Optimization
-The virtual origin is a purchase source priced from a station within the origin radius. Its access detour is excluded from distance and fuel, and that station's departure visit is not a separate candidate; later visits are ([details](ALGORITHM.md#43-the-origin-approximation)).
+Two paths, selected by `DETOUR_ENABLED`:
 
-The planner passes plain value objects (mile, price, station reference) to the optimizer. See [ALGORITHM.md](ALGORITHM.md).
+- **Detour-aware (default):** `planner._build_detour` takes the spatial candidates (stations within the corridor, with route mile and straight-line offset), prepares *visits* (no merging of visits at one mile), shortlists at most `DETOUR_MAX_CANDIDATES`, has `detour.evaluate` obtain road access (exit mile, re-entry mile, outbound and return distances) with batched Table requests, and runs `detour_optimizer.optimize_detour`, a dynamic program over legs and fuel with dominance pruning ([ALGORITHM.md](ALGORITHM.md#part-b-detour-aware-optimization)). One via-point route through the chosen stops provides the journey geometry and a distance check.
+- **Fixed-route:** the original greedy optimizer ([ALGORITHM.md](ALGORITHM.md) Part A), which ignores detours.
+
+The virtual origin is a purchase source priced from a station within the origin radius; its access detour is not modelled in either path ([details](ALGORITHM.md#43-the-origin-approximation)). The planner passes plain value objects to the optimizers.
 
 ## 9. Caching and rate limiting
 Two cache layers: **route** (keyed by endpoints) and **plan** (adds vehicle, dataset version, algorithm version, settings). Changing only the vehicle reuses the route. See [PERFORMANCE.md](PERFORMANCE.md).

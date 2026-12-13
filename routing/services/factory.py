@@ -59,10 +59,11 @@ class DjangoData:
                     for row in FuelStation.objects.routable().order_by("opis_id").values_list(
                         "opis_id", "name", "address", "city", "state",
                         "latitude", "longitude", "price",
+                        "geocode_precision", "geocode_confidence", "geocode_method",
                     )
                 ]
                 resolver = LocationResolver(
-                    Gazetteer.load(settings.GAZETTEER_PATH, settings.OVERRIDES_PATH),
+                    Gazetteer.load(settings.GAZETTEER_PATH, None),  # city overrides are retired
                     Boundary.load(settings.BOUNDARY_PATH),
                 )
                 self._reference = Reference(version, stations, StationIndex(stations), resolver)
@@ -75,6 +76,7 @@ def build_router() -> OsrmClient:
         settings.OSRM_BASE_URL, RateLimiter(cache.add),
         connect_timeout=settings.OSRM_CONNECT_TIMEOUT,
         read_timeout=settings.OSRM_READ_TIMEOUT,
+        max_table_coordinates=settings.OSRM_TABLE_MAX_COORDINATES,
     )
 
 
@@ -84,5 +86,12 @@ def get_planner() -> Planner:
     config = Config(
         settings.CORRIDOR_MILES, settings.ORIGIN_RADIUS_MILES, settings.PASS_RECEDE_MILES,
         settings.INITIAL_FILL_POLICY, settings.PLAN_CACHE_TTL,
+        detour_enabled=settings.DETOUR_ENABLED,
+        detour_max_candidates=settings.DETOUR_MAX_CANDIDATES,
+        detour_anchor_offsets_miles=tuple(settings.DETOUR_ANCHOR_OFFSETS_MILES),
+        detour_max_extra_miles=settings.DETOUR_MAX_EXTRA_MILES,
+        detour_max_table_calls=settings.DETOUR_MAX_TABLE_CALLS,
+        table_max_coordinates=settings.OSRM_TABLE_MAX_COORDINATES,
+        allow_city_level=settings.ALLOW_CITY_LEVEL_ROUTING,
     )
     return Planner(DjangoData(), build_router(), CacheService(cache), config)

@@ -28,7 +28,31 @@
     }).addTo(map);
 
     const points = plan.route.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
-    map.fitBounds(L.polyline(points, {weight: 5}).addTo(map).getBounds(), {padding: [30, 30]});
+    const journey = plan.journey || null;
+    const driven = journey && journey.geometry
+      ? journey.geometry.coordinates.map(([lon, lat]) => [lat, lon]) : null;
+    let bounds;
+    if (driven) {
+      // The vehicle leaves the main route to reach each stop: draw the main route faintly
+      // and the road-network drive, detours included, on top of it.
+      L.polyline(points, {weight: 4, color: "#888", opacity: .6, dashArray: "6 8"}).addTo(map)
+        .bindTooltip("Main route (without detours)");
+      bounds = L.polyline(driven, {weight: 5, color: "#1a5fb4"}).addTo(map)
+        .bindTooltip("Planned drive, detours included").getBounds();
+    } else {
+      bounds = L.polyline(points, {weight: 5}).addTo(map).getBounds();
+      // No road-snapped drive is available: show each detour as an approximate straight spur.
+      plan.fuel_stops.forEach(stop => {
+        const d = stop.detour;
+        if (!d || d.extra_miles <= 0) return;
+        L.polyline([[d.exit_point[1], d.exit_point[0]],
+                    [stop.station.latitude, stop.station.longitude],
+                    [d.reentry_point[1], d.reentry_point[0]]],
+                   {weight: 3, color: "#c64600", dashArray: "4 6"}).addTo(map)
+          .bindTooltip("Approximate detour (not road-snapped)");
+      });
+    }
+    map.fitBounds(bounds, {padding: [30, 30]});
 
     // textContent keeps station names from being interpreted as HTML.
     function lines(texts) {
@@ -44,8 +68,13 @@
       L.marker([stop.station.latitude, stop.station.longitude]).addTo(map).bindPopup(lines([
         title, stop.station.name, stop.station.city + ", " + stop.station.state,
         "$" + Number(stop.price_per_gallon).toFixed(3) + " per gallon",
-        stop.gallons + " gal, $" + stop.cost, "Route mile " + stop.route_mile
-      ]));
+        stop.gallons + " gal, $" + stop.cost, "Leaves route at mile " + stop.route_mile
+      ].concat(stop.detour ? [
+        "Detour: +" + stop.detour.extra_miles + " mi (" + stop.detour.access_miles +
+          " out, " + stop.detour.return_miles + " back)"
+      ] : []).concat(stop.station.geocode ? [
+        "Location: " + stop.station.geocode.precision.replace("_", " ")
+      ] : [])));
     }
     L.circleMarker(points[0], {radius: 8, color: "green"}).addTo(map).bindTooltip("Start");
     L.circleMarker(points[points.length - 1], {radius: 8, color: "red"})
@@ -55,11 +84,16 @@
 
     const s = plan.summary;
     document.getElementById("panel").appendChild(lines([
-      "Distance: " + plan.route.distance_miles + " miles",
+      "Main route: " + plan.route.distance_miles + " miles",
+    ].concat(journey ? [
+      "Detours: +" + journey.detour_miles + " miles",
+      "Total driving: " + journey.total_driving_miles + " miles",
+    ] : []).concat([
       "Fuel bought: " + s.total_gallons_purchased + " gal",
       "Total cost: $" + s.total_fuel_cost,
-      "Stops after departure: " + s.en_route_stop_count
-    ]));
+      "Stops after departure: " + s.en_route_stop_count,
+      "Station positions: OpenStreetMap contributors (ODbL) where marked"
+    ])));
   </script>
 </body>
 </html>

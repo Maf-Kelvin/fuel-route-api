@@ -1,0 +1,12 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<osm version="0.6" generator="hand-written test fixture">
+  <node id="10" version="1" lat="36.7000000" lon="-94.8000000"><tag k="highway" v="motorway_junction"/><tag k="ref" v="283"/></node>
+  <node id="11" version="1" lat="36.7100000" lon="-94.8000000"/>
+  <node id="20" version="1" lat="36.7010000" lon="-94.7990000"><tag k="amenity" v="fuel"/><tag k="name" v="Love's Travel Stop"/><tag k="brand" v="Love's"/><tag k="ref" v="606"/><tag k="addr:city" v="Big Cabin"/><tag k="addr:state" v="OK"/></node>
+  <node id="21" version="1" lat="36.8000000" lon="-94.9000000"/>
+  <node id="22" version="1" lat="36.8010000" lon="-94.9000000"/>
+  <node id="23" version="1" lat="36.8010000" lon="-94.8990000"/>
+  <node id="30" version="1" lat="36.9000000" lon="-94.9000000"><tag k="highway" v="motorway_junction"/></node>
+  <way id="100" version="1"><nd ref="10"/><nd ref="11"/><tag k="highway" v="motorway"/><tag k="ref" v="I 44;US 69;OK 69"/></way>
+  <way id="200" version="1"><nd ref="21"/><nd ref="22"/><nd ref="23"/><nd ref="21"/><tag k="amenity" v="fuel"/><tag k="brand" v="Pilot"/><tag k="name" v="Pilot Travel Center"/><tag k="addr:city" v="Vinita"/></way>
+</osm>

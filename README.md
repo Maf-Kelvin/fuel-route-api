@@ -2,9 +2,9 @@
 
 A Django REST API. Give it a start and a finish in the contiguous US. It returns the driving route, the cheapest places to buy fuel along it for a 500-mile-range vehicle, a Leaflet map, and the total fuel cost at 10 MPG.
 
-* **One routing call** to the public OSRM server per new journey, none for repeats (Redis cache).
-* **Fast local work:** offline geocoding, an in-memory Shapely index, and an exact greedy optimizer.
-* **Provably optimal** for the fixed route and its candidate stations ([proof](docs/ALGORITHM.md#6-correctness)), and checked against an exhaustive search in the tests.
+* **Road-detour aware.** Each candidate station's real road access (leave the route, reach the station, rejoin) comes from OSRM's Table service and counts in distance, fuel and cost. A new journey makes **typically 3 provider calls** (route, one table request, one via-point route), up to 5 in the worst case, none for repeats (Redis cache); every response reports its actual count. `DETOUR_ENABLED=false` returns to one call and ignores detours.
+* **Station positions come from offline OpenStreetMap data**, with provenance for every coordinate; only verified overrides and high-confidence matches are used by default ([policy](docs/DATA-INTEGRATION.md#5-station-geocoding)). **Station geocoding has not been run on real OSM data yet**, so match rates are unmeasured ([how to run it](docs/LOCAL-VERIFICATION.md)).
+* **Exact for what it evaluates:** a dynamic program, validated against an independent exhaustive oracle, is minimum-cost for the shortlisted stations under the documented model. It is not a global optimum over every possible drive ([scope and proof](docs/ALGORITHM.md#part-b-detour-aware-optimization)). The original fixed-route greedy algorithm and its [proof](docs/ALGORITHM.md#6-correctness) remain for `DETOUR_ENABLED=false`.
 
 Python 3.13 · Django 6.1.4 · Django REST Framework · PostgreSQL · Redis · Docker Compose · Shapely · OSRM · Leaflet / OpenStreetMap · pytest
 
@@ -73,7 +73,7 @@ Open the `map_url` from the response in a browser (plans are kept for 24 hours).
 
 `start` and `finish` are `City, ST` or `lat,lon`. `vehicle` is optional.
 
-An actual response, with the route geometry and four stops removed for length:
+The response below is **from the earlier fixed-route version** (city-level positions, no `journey` or `detour` fields); a current detour-aware example is in the [API contract](docs/API-DOCUMENTATION.md). It is shown for the shape of the fields that remain, with the route geometry and four stops removed:
 
 ```json
 {
@@ -103,9 +103,11 @@ An actual response, with the route geometry and four stops removed for length:
 
 1. **Locate** both endpoints offline: a GeoNames place file for `City, ST`, and a Census outline to check coordinates.
 2. **Route** with one OSRM call (cached for 24 hours; retries are bounded and every attempt takes a shared rate-limit token).
-3. **Match** stations: find where the route passes within 10 miles of each station and give each visit a route mile.
-4. **Optimize:** at each stop, buy just enough to reach a cheaper station within range; otherwise fill the tank and head for the cheapest station in range.
-5. **Price** the plan in exact decimal arithmetic, rounding only for display.
+3. **Match** stations: find where the route passes within 10 miles of each routable station and give each visit a route mile.
+4. **Shortlist and measure detours:** keep at most 20 visits spread along the route, cheapest first, and get road distances from route anchors to each station and back in one batched OSRM Table request.
+5. **Optimize** exactly over the shortlist: a dynamic program over legs (`b_i + route + a_j`) and fuel with dominance pruning.
+6. **Draw the drive:** one via-point route through the chosen stops gives the map geometry and a distance check.
+7. **Price** the plan in exact integer and decimal arithmetic, rounding only for display.
 
 ## Project structure
 
@@ -158,7 +160,7 @@ fuel-route-api/
 ├── docs/                              architecture, algorithm and proof, API, openapi.yaml,
 │                                      database, data import, performance, decisions,
 │                                      testing, deployment, Loom script
-└── tests/                             83 tests, including oracle.py (exhaustive checker)
+└── tests/                             83 original + 1,276 new tests, incl. two exhaustive oracles
 ```
 
 ## Assumptions and limitations
@@ -166,8 +168,9 @@ fuel-route-api/
 These are deliberate and documented; none is hidden.
 
 * **Starting fuel:** the vehicle starts empty at a nearby station (the cheapest within 25 miles of the start) and buys only what the trip needs. The detour to it is not counted. `INITIAL_FILL_POLICY=FULL_TANK` buys a full tank instead.
-* **Station positions are city-level**, because the CSV has no coordinates. Detours off the route are not counted, so real stops may be a few miles from the highway.
-* **7% of stations are not used.** 6,145 of 6,626 stations matched a single town; 461 had several same-named towns and 20 none. Ambiguous and unresolved stations are excluded rather than guessed (matched rate 92.74%).
+* **Station positions.** The CSV has no coordinates and 99.9% of its addresses are highway exits, so street geocoding is not possible. Positions come from offline OSM matching; city centres are labelled `city_centroid` and **not used by default** (`ALLOW_CITY_LEVEL_ROUTING`). Until OSM geocoding is run, a fresh install plans nothing under the default policy. Coverage will be below 100% and is reported by `manage.py geocoding_report`.
+* **Detours:** one exit and one re-entry point per station (from a few route anchors), the vehicle rejoins the main route between stops, and only a shortlist of stations is evaluated, so the result is optimal for that model, not for every possible drive. Costs and prices are static.
+* **Earlier measurement, city-level only:** 6,145 of 6,626 stations matched a single town; 461 had several same-named towns and 20 none. This says nothing about station-level accuracy (92.74% matched a city, not a station).
 * **The cost-optimal plan can include small top-ups** (for example 1.3 gallons at one stop). There is no minimum purchase.
 * **Public OSRM** is for light, non-commercial use, with no uptime guarantee, and uses a car profile. Routes can cross into Canada, where the data has no stations.
 * **Redis is required for planning.** Without it the API returns `503` rather than risk exceeding the provider's rate limit.
@@ -182,7 +185,7 @@ All tests run against a separate scratch database (`db_test`), never the applica
 docker compose --profile test run --rm --build test pytest
 ```
 
-83 tests passed when last run, covering the import, geocoding, optimizer (against an independent exhaustive oracle on 10,000 random cases per fuel policy), visit matching, OSRM client, planner and HTTP API. The optimizer's proof is hand-written and has not been machine-checked.
+The original 83 tests pass unmodified; the full suite is 1,359 tests (see [Testing](docs/TESTING.md) for what ran where; the last run was in a sandbox against a scratch Postgres/Redis, not in Docker). They cover the import, station geocoding, both optimizers (each against an independent exhaustive oracle), visit matching, the OSRM client including Table, detour evaluation, the planner and the HTTP API. The optimizers' proofs are hand-written and have not been machine-checked; the oracle comparisons are the independent evidence.
 
 To measure speed against a running instance (it takes about a minute and stays under the API's request limit):
 
@@ -191,8 +194,12 @@ cd /Users/kelvinmafiana/Downloads/Ena/fuel-route-api
 python3 scripts/benchmark.py
 ```
 
+## Data sources and attribution
+
+Station positions use OpenStreetMap data, © OpenStreetMap contributors, available under the [ODbL](https://www.openstreetmap.org/copyright). Place names use GeoNames (CC BY 4.0) and the US boundary comes from the Census Bureau. Map tiles are from OpenStreetMap. Routing uses OSRM.
+
 ## Documentation
 
-[Architecture](docs/ARCHITECTURE.md) · [Algorithm and proof](docs/ALGORITHM.md) · [API](docs/API-DOCUMENTATION.md) · [Database](docs/DATABASE.md) · [Data import](docs/DATA-INTEGRATION.md) · [Performance](docs/PERFORMANCE.md) · [Decisions](docs/DECISIONS.md) · [Testing](docs/TESTING.md) · [Deployment](docs/DEPLOYMENT.md) · [Loom script](docs/LOOM-SCRIPT.md)
+[Local verification (commands to run)](docs/LOCAL-VERIFICATION.md) · [Architecture](docs/ARCHITECTURE.md) · [Algorithm and proof](docs/ALGORITHM.md) · [API](docs/API-DOCUMENTATION.md) · [Database](docs/DATABASE.md) · [Data import](docs/DATA-INTEGRATION.md) · [Performance](docs/PERFORMANCE.md) · [Decisions](docs/DECISIONS.md) · [Testing](docs/TESTING.md) · [Deployment](docs/DEPLOYMENT.md) · [Loom script](docs/LOOM-SCRIPT.md)
 
 Map data © OpenStreetMap contributors. Place data from [GeoNames](https://www.geonames.org) (CC BY 4.0). Boundary data from the US Census Bureau.

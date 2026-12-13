@@ -2,7 +2,7 @@
   "info": {
     "name": "Fuel Route API",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Run in order. The API allows 30 requests per minute, so use a delay of at least 2500 ms in the Collection Runner."
+    "description": "Run in order. The API allows 30 requests per minute, so use a delay of at least 2500 ms in the Collection Runner. Requests 1-4 assume station coordinates have been geocoded (docs/LOCAL-VERIFICATION.md) or ALLOW_CITY_LEVEL_ROUTING=true; otherwise they return NO_ORIGIN_FUEL_PRICE by design. A normal miss makes about 3 routing-provider calls; see metadata.routing_calls."
   },
   "variable": [
     {
@@ -53,7 +53,15 @@
               "pm.test('has an origin purchase and a total cost', () => { pm.expect(b.origin_purchase).to.be.an('object'); pm.expect(b.summary.total_fuel_cost).to.match(/^\\d+\\.\\d{2}$/); });",
               "pm.test('purchase_count = en_route_stop_count + 1', () => pm.expect(b.summary.purchase_count).to.eql(b.summary.en_route_stop_count + 1));",
               "pm.test('fuel_remaining is 0 under TRIP_FUEL', () => pm.expect(Number(b.summary.fuel_remaining_gallons)).to.eql(0));",
-              "pm.collectionVariables.set('map_url', b.map_url);"
+              "pm.collectionVariables.set('map_url', b.map_url);",
+              "pm.test('request id is returned in header and body', () => { pm.expect(pm.response.headers.get('X-Request-ID')).to.eql(b.request_id); });",
+              "pm.test('routing calls are reported', () => { pm.expect(b.metadata.routing_calls.total).to.be.at.least(1); });",
+              "if (b.journey) {",
+              "  pm.test('journey distance = main route + detours', () => pm.expect(b.journey.total_driving_miles).to.be.closeTo(b.journey.main_route_miles + b.journey.detour_miles, 0.011));",
+              "  pm.test('every stop has road detour details, in driving order', () => { let last = -1; b.fuel_stops.forEach(s => { pm.expect(s.detour.extra_miles).to.be.at.least(0); pm.expect(s.route_mile).to.be.at.least(last); last = s.route_mile; }); });",
+              "  pm.test('every leg is within the vehicle range', () => b.journey.legs.forEach(l => pm.expect(l.miles).to.be.at.most(b.vehicle.max_range_miles)));",
+              "}",
+              "pm.test('stations report how their position was found', () => b.fuel_stops.forEach(s => pm.expect(s.station.geocode.precision).to.be.a('string')));"
             ]
           }
         }
@@ -124,6 +132,46 @@
         "body": {
           "mode": "raw",
           "raw": "{\n  \"start\": \"Dallas, TX\",\n  \"finish\": \"Houston, TX\"\n}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200', () => pm.response.to.have.status(200));",
+              "const b = pm.response.json();",
+              "pm.test('no en-route stop is needed', () => pm.expect(b.summary.en_route_stop_count).to.eql(0));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Plan route: Oklahoma City to Memphis",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/route/",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "route"
+          ]
+        },
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"start\": \"Oklahoma City, OK\",\n  \"finish\": \"Memphis, TN\"\n}"
         }
       },
       "event": [

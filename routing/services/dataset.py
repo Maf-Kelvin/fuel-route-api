@@ -223,6 +223,71 @@ def read_dataset(path: Path) -> Dataset:
     )
 
 
+COVERAGE_CATEGORIES = (
+    "override", "osm_high_confidence", "osm_lower_confidence", "inferred_exit",
+    "city_level_approximation", "ambiguous", "unresolved",
+)
+
+
+def _category(location: Location) -> str:
+    if location.status == "override" and location.precision == "override":
+        return "override"
+    if location.status == "osm_match":
+        return "osm_high_confidence" if location.eligible else "osm_lower_confidence"
+    if location.status == "inferred_exit":
+        return "inferred_exit"
+    if location.status == "ambiguous":
+        return "ambiguous"
+    if location.status == "unresolved":
+        return "unresolved"
+    return "city_level_approximation"  # "matched", or a city-keyed override
+
+
+def coverage_report(dataset: Dataset, found: dict[int, Location]) -> dict[str, object]:
+    """Coverage by match category. Only measured counts; nothing is estimated.
+
+    `routing_eligible` is what route planning can use. City-level positions are
+    counted separately and are never exact.
+    """
+    total = len(dataset.stations)
+    counts = Counter(_category(found[s.opis_id]) for s in dataset.stations)
+
+    def share(count: int) -> float:
+        return round(count / total, 4) if total else 0.0
+
+    eligible = sum(1 for s in dataset.stations if found[s.opis_id].eligible)
+    placed = Counter(
+        (round(found[s.opis_id].latitude, 5), round(found[s.opis_id].longitude, 5))
+        for s in dataset.stations
+        if found[s.opis_id].eligible and found[s.opis_id].latitude is not None
+    )
+    conflicts = sum(1 for s in dataset.stations if "conflict" in found[s.opis_id].detail)
+    preserved = sum(1 for s in dataset.stations if found[s.opis_id].detail.get("preserved"))
+    forms = Counter(
+        "exit" if "EXIT" in s.address.upper() else
+        "street_number" if s.address.strip()[:1].isdigit() else "highway_or_other"
+        for s in dataset.stations
+    )
+    return {
+        "eligible_unique_stations": total,
+        "categories": {
+            name: {"count": counts[name], "share": share(counts[name])}
+            for name in COVERAGE_CATEGORIES
+        },
+        "routing_eligible": {"count": eligible, "share": share(eligible)},
+        "sources": sorted({found[s.opis_id].source_version for s in dataset.stations} - {""}),
+        "duplicate_coordinates_among_eligible": sum(v for v in placed.values() if v > 1),
+        "conflicting_claims": conflicts,
+        "preserved_previous_coordinates": preserved,
+        "address_forms": dict(forms),
+        "notes": [
+            "osm_* categories are matches to individual OpenStreetMap features, "
+            "not street-address geocodes; the source addresses are mostly highway exits.",
+            "inferred_exit and city_level_approximation are not exact and not routing-eligible.",
+        ],
+    }
+
+
 def build_report(
     dataset: Dataset, locations: dict[int, Location] | None = None
 ) -> dict[str, object]:
@@ -261,6 +326,7 @@ def build_report(
             "ids_with_multiple_rows": dataset.ids_with_multiple_rows,
             "ids_with_conflicting_prices": dataset.ids_with_conflicting_prices,
         },
+        "geocoding": coverage_report(dataset, found),
         "rejected_rows": dataset.rejected,
         "unresolved_stations": unresolved,
     }

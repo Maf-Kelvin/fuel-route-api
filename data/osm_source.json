@@ -1,0 +1,15 @@
+{
+  "licence": "Open Database License (ODbL) 1.0",
+  "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+  "attribution": "\u00a9 OpenStreetMap contributors",
+  "copyright_url": "https://www.openstreetmap.org/copyright",
+  "source_file": "merged.osm.pbf",
+  "source_sha256": "294d9783cf8c1eef6b98d367ebe3b48473cf9f2c359e9484f19e56a4bf1478cd",
+  "source_bytes": 1995325145,
+  "data_timestamp": "",
+  "extracted_at": "2026-12-12T22:17:02+00:00",
+  "fuel_features": 21923,
+  "motorway_junctions": 17642,
+  "junctions_with_exit_number": 9235,
+  "junctions_with_route": 12209
+}
